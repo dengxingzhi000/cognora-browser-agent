@@ -12,7 +12,7 @@ export class BrowserManager {
   private launching?: Promise<Browser>;
 
   constructor(
-    private readonly config: Pick<ServiceConfig, 'headless' | 'browserChannel'>
+    private readonly config: Pick<ServiceConfig, 'headless' | 'browserChannel' | 'chromiumNoSandbox'>
   ) {}
 
   async launch(): Promise<Browser> {
@@ -22,6 +22,7 @@ export class BrowserManager {
         .launch({
           headless: this.config.headless,
           channel: this.config.browserChannel as BrowserChannel,
+          ...(this.config.chromiumNoSandbox ? { args: ['--no-sandbox'] } : {}),
         })
         .then((browser) => {
           this.browser = browser;

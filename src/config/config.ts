@@ -18,6 +18,7 @@ export interface ServiceConfig {
   persistenceDir: string;
   allowedHosts: string[];
   browserChannel: BrowserChannel;
+  chromiumNoSandbox: boolean;
   headless: boolean;
   workerConcurrency: number;
   /** 多实例租约时长（毫秒）；到期后其他实例可接管。 */
@@ -146,6 +147,7 @@ export function loadServiceConfig(overrides: ConfigOverrides = {}): ServiceConfi
     ),
     allowedHosts,
     browserChannel: channel as BrowserChannel,
+    chromiumNoSandbox: boolFrom(envFirst('BROWSER_CHROMIUM_NO_SANDBOX'), false),
     headless: boolFrom(envFirst('BROWSER_HEADLESS'), true),
     workerConcurrency: numberFrom(
       envFirst('BROWSER_WORKER_CONCURRENCY'),
