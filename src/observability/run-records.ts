@@ -13,7 +13,7 @@ export class TaskArtifacts {
   constructor(private readonly rootDir: string) {}
 
   taskDir(taskId: string): string {
-    return path.join(this.rootDir, 'tasks', sanitizeSegment(taskId));
+    return path.join(this.rootDir, 'tasks', path.basename(sanitizeSegment(taskId)));
   }
 
   screenshotsDir(taskId: string): string {

@@ -207,7 +207,7 @@ export function registerInternalAuth(
   app: FastifyInstance,
   config: InternalAuthConfig,
   repository?: NonceRepository,
-  options: { bodyLimit?: number } = {}
+  options: { bodyLimit?: number; rateLimitPerMinute?: number } = {}
 ): void {
   if (!config.required) return;
   if (!config.secret) {
@@ -216,8 +216,16 @@ export function registerInternalAuth(
 
   const verifier = new InternalAuthVerifier(config, repository);
   const bodyLimit = options.bodyLimit ?? 1024 * 1024;
+  const rateLimitPerMinute = options.rateLimitPerMinute ?? 600;
+  if (!Number.isSafeInteger(rateLimitPerMinute) || rateLimitPerMinute < 1) {
+    throw new AppError('验签限流必须是正整数', 'INTERNAL_AUTH_CONFIG_INVALID', 500);
+  }
+  const rateLimiter = new AuthRateLimiter();
   app.addHook('preParsing', async (request, _reply, payload) => {
     if (!isBrowserPath(request.url)) return payload;
+    if (!rateLimiter.consume(request.ip, rateLimitPerMinute)) {
+      throw new InternalAuthError('内网验签请求过于频繁', 'INTERNAL_AUTH_RATE_LIMITED', 429);
+    }
 
     const contentLength = Number(request.headers['content-length']);
     if (Number.isFinite(contentLength) && contentLength > bodyLimit) {
@@ -331,6 +339,29 @@ function splitRequestUrl(url: string): { rawPath: string; rawQuery: string } {
 function isBrowserPath(url: string): boolean {
   const { rawPath } = splitRequestUrl(url);
   return rawPath === BROWSER_PREFIX || rawPath.startsWith(`${BROWSER_PREFIX}/`);
+}
+
+class AuthRateLimiter {
+  private readonly windows = new Map<string, { startedAt: number; count: number }>();
+  private lastCleanup = 0;
+
+  consume(key: string, limit: number): boolean {
+    const now = Date.now();
+    if (now - this.lastCleanup >= 60_000) {
+      for (const [entryKey, window] of this.windows) {
+        if (now - window.startedAt >= 60_000) this.windows.delete(entryKey);
+      }
+      this.lastCleanup = now;
+    }
+    const current = this.windows.get(key);
+    if (!current || now - current.startedAt >= 60_000) {
+      this.windows.set(key, { startedAt: now, count: 1 });
+      return true;
+    }
+    if (current.count >= limit) return false;
+    current.count += 1;
+    return true;
+  }
 }
 
 class LocalNonceSet {

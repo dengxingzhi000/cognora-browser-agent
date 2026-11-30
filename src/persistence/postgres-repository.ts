@@ -527,6 +527,8 @@ export class PostgresTaskRepository implements TaskRepository {
           WHERE tenant_id = $1 AND key = $2 AND expires_at <= now()`,
         [options.tenantId, options.idempotencyKey]
       );
+      // The idempotency row has an immediate foreign key to browser_task.
+      await this.writeTaskOnClient(db, task);
       const reserved = await db.query<{ task_id: string }>(
         `INSERT INTO browser_task_idempotency (
           tenant_id, key, task_id, request_hash, created_at, expires_at
@@ -558,7 +560,6 @@ export class PostgresTaskRepository implements TaskRepository {
         return { task: current, replayed: true };
       }
 
-      await this.writeTaskOnClient(db, task);
       await db.query('COMMIT');
       return { task, replayed: false };
     } catch (error) {

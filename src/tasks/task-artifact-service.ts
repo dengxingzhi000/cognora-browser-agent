@@ -152,14 +152,16 @@ export class TaskArtifactService {
       if (!isContained(rootReal, directoryReal) || !safeParents(rootReal, directoryReal)) continue;
 
       for (const entry of fs.readdirSync(directoryReal)) {
-        const filePath = path.join(directoryReal, entry);
-        const relativePath = `${kind}/${entry}`;
+        const fileName = path.basename(entry);
+        if (fileName !== entry) continue;
+        const filePath = path.join(directoryReal, fileName);
+        const relativePath = `${kind}/${fileName}`;
         if (this.safeFile(rootReal, filePath)) {
           candidates.push({
             taskId,
             relativePath,
             kind: kind === 'screenshots' ? 'screenshot' : 'download',
-            fileName: entry,
+            fileName,
             filePath,
           });
         }

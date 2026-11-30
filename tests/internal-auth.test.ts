@@ -3,6 +3,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 
+import Fastify from 'fastify';
 import { Pool } from 'pg';
 
 import { createApiApp } from '../apps/api/server.js';
@@ -17,6 +18,7 @@ import {
   buildSignaturePayload,
   canonicalizeRawQuery,
   resolveInternalAuthConfig,
+  registerInternalAuth,
   type AuthContext,
 } from '../src/security/internal-auth.js';
 import { createDefaultWorkflowRegistry } from '../src/workflows/registry.js';
@@ -281,6 +283,21 @@ test('内网验签配置、密钥别名与原始 query 排序契约', () => {
     createHmac('sha256', javaSecret).update(emptyPayload, 'utf8').digest('hex'),
     'a1bc05fc3df040b1e1a864c7b4472485a9c95711a822d25689aa42a47bf13c4e'
   );
+});
+
+test('验签入口按来源限流，超限返回 429', async () => {
+  const app = Fastify();
+  registerInternalAuth(app, { secret: SECRET, required: true }, undefined, {
+    rateLimitPerMinute: 1,
+  });
+  try {
+    const first = await app.inject({ method: 'GET', url: '/api/v1/browser/tasks' });
+    assert.equal(first.statusCode, 401);
+    const limited = await app.inject({ method: 'GET', url: '/api/v1/browser/tasks' });
+    assert.equal(limited.statusCode, 429);
+  } finally {
+    await app.close();
+  }
 });
 
 test('强制验签：healthz 公开，缺失/格式错误签名 401，时间戳越界 401', async () => {
