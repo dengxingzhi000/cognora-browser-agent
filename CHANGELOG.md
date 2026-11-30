@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+面向 Java BFF 的安全调用与可运维任务 API。
+
+### Added
+
+- 新增 HMAC-SHA256-V3 内网验签：可信租户/用户/角色、原始请求体与排序查询签名、
+  时间窗、防重复安全头以及跨实例 nonce 防重放。
+- 任务创建支持 `Idempotency-Key`：Memory/File/Postgres 统一校验请求哈希，
+  Postgres 在同一事务内预留幂等键并写入任务，存储故障时 fail-closed。
+- 新增租户隔离的任务列表，以及截图、下载和任务摘要的制品列表/下载 API；
+  使用不透明制品 ID、路径穿越防护、媒体类型和白名单大小限制。
+- 新增生产 Dockerfile 与容器内 Chromium 沙箱配置。
+
+### Verified
+
+- TypeScript 类型检查通过。
+- 离线测试 52 通过、6 跳过（Windows symlink 权限与需显式开启的 Postgres/长跑用例）。
+
 ## 0.3.0 — 2026-11-04
 
 多实例租约架构落地：DB 级原子认领、心跳续租、只回收过期租约的启动恢复、守卫写回与
