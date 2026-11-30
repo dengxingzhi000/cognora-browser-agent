@@ -76,8 +76,10 @@ test(
         assert.match(textActual(task, 2), new RegExp(`cookie值：${current}`));
         assert.ok(task.sessionSummary?.cookieNames.includes('tenant_cookie'));
         assert.equal(task.sessionSummary?.policyViolations.length, 0);
-        assert.ok(task.sessionSummary?.storageStateRef, '每轮都应归档 storageState');
-        refs.add(task.sessionSummary.storageStateRef);
+        assert.equal(task.sessionSummary?.storageStateRef, undefined);
+        const internal = await runtime.service.loadTask(task.taskId);
+        assert.ok(internal.sessionSummary?.storageStateRef, '每轮都应归档 storageState');
+        refs.add(internal.sessionSummary.storageStateRef);
         steps += task.steps.length;
       }
 
@@ -110,14 +112,16 @@ test(
       );
 
       const refs = new Set<string>();
-      tasks.forEach((task, index) => {
+      for (const [index, task] of tasks.entries()) {
         assert.equal(task.status, 'COMPLETED', JSON.stringify(task.steps));
         assert.match(textActual(task, 0), /cookie值：无/);
         assert.match(textActual(task, 2), new RegExp(`cookie值：value-${index}`));
         assert.equal(task.sessionSummary?.policyViolations.length, 0);
-        assert.ok(task.sessionSummary?.storageStateRef);
-        refs.add(task.sessionSummary.storageStateRef);
-      });
+        assert.equal(task.sessionSummary?.storageStateRef, undefined);
+        const internal = await runtime.service.loadTask(task.taskId);
+        assert.ok(internal.sessionSummary?.storageStateRef);
+        refs.add(internal.sessionSummary.storageStateRef);
+      }
 
       assert.equal(refs.size, tenants.length, '不同租户必须各自归档');
       const steps = tasks.reduce((total, task) => total + task.steps.length, 0);

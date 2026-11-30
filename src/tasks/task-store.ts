@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 
-import { LeaseLostError, TaskNotFoundError } from '../core/errors.js';
+import { LeaseLostError, TaskNotFoundError, TaskStorageUnavailableError } from '../core/errors.js';
 import type { Logger } from '../observability/logger.js';
-import type { TaskRepository, StorageDriver } from '../persistence/types.js';
+import type {
+  CreateOnceOptions,
+  CreateOnceResult,
+  NormalizedTaskListOptions,
+  TaskListPage,
+  TaskRepository,
+  StorageDriver,
+} from '../persistence/types.js';
 import type { TaskNotice } from '../persistence/types.js';
 import { isTerminal } from './task-state.js';
 import { assertTransition } from './task-state.js';
@@ -122,6 +129,22 @@ export class TaskStore {
     return task;
   }
 
+  /** 创建与幂等预留由 repository 原子完成；这里只更新本地缓存，不再次写回。 */
+  async createOnce(task: TaskRecord, options: CreateOnceOptions): Promise<CreateOnceResult> {
+    if (!this.repository.createOnce) throw new TaskStorageUnavailableError(this.repository.driver);
+    const result = await this.repository.createOnce(task, options);
+    if (result.replayed) {
+      const local = this.tasks.get(result.task.taskId);
+      if (local && (this.owns(result.task.taskId) || !this.supportsLeases)) {
+        return { task: local, replayed: true };
+      }
+      return { task: this.observe(result.task), replayed: true };
+    }
+    this.tasks.set(task.taskId, task);
+    if (!this.supportsLeases) this.owned.add(task.taskId);
+    return result;
+  }
+
   /** 认领成功后把 DB 行接管到本地，并标记为「本实例持有」。 */
   adopt(task: TaskRecord): TaskRecord {
     this.tasks.set(task.taskId, task);
@@ -228,6 +251,23 @@ export class TaskStore {
 
   list(): TaskRecord[] {
     return [...this.tasks.values()];
+  }
+
+  async listPage(tenantId: string, options: NormalizedTaskListOptions): Promise<TaskListPage> {
+    if (this.repository.listTasks) return this.repository.listTasks(tenantId, options);
+
+    const filtered = [...this.tasks.values()].filter(
+      (task) =>
+        task.tenantId === tenantId && (!options.status || task.status === options.status)
+    );
+    filtered.sort((left, right) => {
+      if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? 1 : -1;
+      return left.taskId < right.taskId ? 1 : -1;
+    });
+    return {
+      records: filtered.slice(options.offset, options.offset + options.limit),
+      total: filtered.length,
+    };
   }
 
   size(): number {

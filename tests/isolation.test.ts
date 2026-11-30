@@ -46,9 +46,13 @@ test(
 
       assert.ok(alphaTask.sessionSummary?.cookieNames.includes('tenant_cookie'));
       assert.ok(betaTask.sessionSummary?.cookieNames.includes('tenant_cookie'));
+      assert.equal(alphaTask.sessionSummary?.storageStateRef, undefined);
+      assert.equal(betaTask.sessionSummary?.storageStateRef, undefined);
+      const alphaInternal = await runtime.service.loadTask(alphaTask.taskId);
+      const betaInternal = await runtime.service.loadTask(betaTask.taskId);
       assert.notEqual(
-        alphaTask.sessionSummary?.storageStateRef,
-        betaTask.sessionSummary?.storageStateRef,
+        alphaInternal.sessionSummary?.storageStateRef,
+        betaInternal.sessionSummary?.storageStateRef,
         '不同租户的 storageState 必须分开归档'
       );
 
@@ -59,9 +63,11 @@ test(
       );
       assert.equal(alphaReuse.status, 'COMPLETED', JSON.stringify(alphaReuse.steps));
       assert.match(textActual(alphaReuse, 0), /cookie值：alpha/);
+      assert.equal(alphaReuse.sessionSummary?.storageStateRef, undefined);
+      const alphaReuseInternal = await runtime.service.loadTask(alphaReuse.taskId);
       assert.equal(
-        alphaReuse.sessionSummary?.storageStateRef,
-        alphaTask.sessionSummary?.storageStateRef,
+        alphaReuseInternal.sessionSummary?.storageStateRef,
+        alphaInternal.sessionSummary?.storageStateRef,
         '同租户同用户应命中同一个归档文件'
       );
 
@@ -72,9 +78,11 @@ test(
       );
       assert.equal(alphaOtherUser.status, 'COMPLETED', JSON.stringify(alphaOtherUser.steps));
       assert.match(textActual(alphaOtherUser, 0), /cookie值：无/);
+      assert.equal(alphaOtherUser.sessionSummary?.storageStateRef, undefined);
+      const alphaOtherUserInternal = await runtime.service.loadTask(alphaOtherUser.taskId);
       assert.ok(
-        !alphaOtherUser.sessionSummary?.storageStateRef ||
-          alphaOtherUser.sessionSummary.storageStateRef !== alphaTask.sessionSummary?.storageStateRef
+        !alphaOtherUserInternal.sessionSummary?.storageStateRef ||
+          alphaOtherUserInternal.sessionSummary.storageStateRef !== alphaInternal.sessionSummary?.storageStateRef
       );
       assert.ok(
         !alphaOtherUser.sessionSummary?.cookieNames.includes('tenant_cookie'),

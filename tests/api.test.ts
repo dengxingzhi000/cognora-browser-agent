@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 
@@ -16,6 +17,7 @@ interface TaskBody {
     startedAt: string;
     validations: Array<{ ok: boolean; expected?: string; actual?: string }>;
     screenshot?: string;
+    artifact?: { artifactId: string; downloadUrl: string };
     error?: { code?: string };
     approval?: { stepIndex: number };
   }>;
@@ -24,6 +26,7 @@ interface TaskBody {
   sessionSummary?: { cookieNames: string[]; storageStateRef?: string };
   error?: { code?: string };
   summaryPath?: string;
+  summaryArtifact?: { artifactId: string; downloadUrl: string };
 }
 
 async function createTask(
@@ -34,6 +37,7 @@ async function createTask(
     method: 'POST',
     url: '/api/v1/browser/tasks',
     payload,
+    headers: { 'Idempotency-Key': `api-${randomUUID()}` },
   });
   assert.equal(response.statusCode, 201, response.body);
   return response.json() as { taskId: string; status: string };
@@ -69,8 +73,13 @@ test('POST/GET/steps：创建任务并跑到完成，步骤含耗时、校验与
     assert.equal(task.steps[0].validations[0].actual, 'success');
     assert.ok(task.steps[0].durationMs >= 0);
     assert.ok(task.steps[0].startedAt);
-    assert.ok(task.steps[0].screenshot);
-    assert.ok(task.summaryPath && task.summaryPath.endsWith('task.json'));
+    assert.equal(task.steps[0].screenshot, undefined);
+    assert.equal(task.steps[0].artifact, undefined);
+    assert.equal(task.summaryPath, undefined);
+    assert.match(task.summaryArtifact?.artifactId ?? '', /^[0-9a-f]{64}$/);
+    const internal = await runtime.service.loadTask(created.taskId);
+    assert.ok(internal.steps[0].screenshot);
+    assert.ok(internal.summaryPath?.endsWith('task.json'));
 
     const steps = await runtime.app.inject({
       method: 'GET',
@@ -258,6 +267,7 @@ test('入参校验与 404：400 / 403 / 404 错误码', async () => {
       method: 'POST',
       url: '/api/v1/browser/tasks',
       payload: { tenantId: 't', target: { system: 's', url: 'http://127.0.0.1:4310/' }, input: {} },
+      headers: { 'Idempotency-Key': `api-${randomUUID()}` },
     });
     assert.equal(missingTaskType.statusCode, 400);
     assert.equal(
@@ -269,6 +279,7 @@ test('入参校验与 404：400 / 403 / 404 错误码', async () => {
       method: 'POST',
       url: '/api/v1/browser/tasks',
       payload: taskPayload({ executionMode: 'always_yes' }),
+      headers: { 'Idempotency-Key': `api-${randomUUID()}` },
     });
     assert.equal(badMode.statusCode, 400);
 
@@ -276,6 +287,7 @@ test('入参校验与 404：400 / 403 / 404 错误码', async () => {
       method: 'POST',
       url: '/api/v1/browser/tasks',
       payload: taskPayload({ taskType: 'unknown.type' }),
+      headers: { 'Idempotency-Key': `api-${randomUUID()}` },
     });
     assert.equal(unknownType.statusCode, 400);
 
@@ -283,6 +295,7 @@ test('入参校验与 404：400 / 403 / 404 错误码', async () => {
       method: 'POST',
       url: '/api/v1/browser/tasks',
       payload: taskPayload({ target: { system: 'x', url: 'https://example.com/' } }),
+      headers: { 'Idempotency-Key': `api-${randomUUID()}` },
     });
     assert.equal(externalTarget.statusCode, 403);
     assert.equal(
@@ -326,7 +339,7 @@ test('真实 HTTP 监听：监听端口后可用 fetch 创建与查询任务', a
 
     const response = await fetch(`${base}/api/v1/browser/tasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `api-${randomUUID()}` },
       body: JSON.stringify(taskPayload()),
     });
     assert.equal(response.status, 201);

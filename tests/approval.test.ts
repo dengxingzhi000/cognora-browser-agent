@@ -58,7 +58,10 @@ test(
       assert.equal(waiting.steps[2].error?.code, 'WAITING_APPROVAL');
       assert.equal(runtime.fixture.counter(), 1, '保存草稿只应执行一次');
 
-      const approvalScreenshot = waiting.steps[2].screenshot;
+      assert.equal(waiting.steps[2].screenshot, undefined);
+      assert.match(waiting.steps[2].artifact?.artifactId ?? '', /^[0-9a-f]{64}$/);
+      const internal = await runtime.service.loadTask(waiting.taskId);
+      const approvalScreenshot = internal.pendingApproval?.screenshot;
       assert.ok(approvalScreenshot, '审批拦截必须落盘截图');
       assert.equal(fs.existsSync(approvalScreenshot), true, approvalScreenshot);
 

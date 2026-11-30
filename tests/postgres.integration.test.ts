@@ -4,7 +4,7 @@ import test from 'node:test';
 import { Pool } from 'pg';
 
 /**
- * 只读集成检查：确认 DSN 可用、独立库与四张表存在。
+ * 只读集成检查：确认 DSN 可用、独立库与 browser 表存在。
  * 不带 DSN / 连不上时 skip，保证离线 npm test 全绿。
  * 完整写入链路（创建任务 → 审批 → 断点恢复 → 步骤可查）由 scripts/verify-postgres.ts 真实验证。
  */
@@ -35,8 +35,11 @@ test('Postgres 集成检查：DSN 连通性与表结构', { timeout: 60000 }, as
     const names = tables.rows.map((row) => row.tablename);
     assert.deepEqual(names, [
       'browser_approval',
+      'browser_internal_nonce',
       'browser_session_state',
       'browser_task',
+      'browser_task_idempotency',
+      'browser_task_notification',
       'browser_task_step',
     ]);
   } catch (error) {

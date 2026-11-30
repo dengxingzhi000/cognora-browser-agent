@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -94,7 +95,7 @@ export async function createBrowserRuntime(
     logger,
   });
 
-  const app = createApiApp({ service, workflows, logger });
+  const app = createApiApp({ service, workflows, logger, artifacts });
 
   return {
     app,
@@ -125,22 +126,24 @@ export interface BrowserTaskBody {
     status: string;
     startedAt: string;
     durationMs: number;
+    artifact?: { artifactId: string; downloadUrl: string };
     validations: Array<{
       ok: boolean;
       kind: string;
       expected?: string;
       actual?: string;
       detail?: string;
+      artifact?: { artifactId: string; downloadUrl: string };
     }>;
     screenshot?: string;
     error?: { code?: string; message: string };
-    approval?: { stepIndex: number };
+    approval?: { stepIndex: number; artifact?: { artifactId: string; downloadUrl: string } };
   }>;
   approvals: Array<{
-    request: { stepIndex: number; targetName: string };
+    request: { stepIndex: number; targetName: string; artifact?: { artifactId: string; downloadUrl: string } };
     decision?: { decision: string; actor?: string };
   }>;
-  pendingApproval?: { stepIndex: number; targetName: string; screenshot?: string };
+  pendingApproval?: { stepIndex: number; targetName: string; screenshot?: string; artifact?: { artifactId: string; downloadUrl: string } };
   sessionSummary?: { cookieNames: string[]; storageStateRef?: string; policyViolations: string[] };
   error?: { code?: string; message: string };
 }
@@ -154,6 +157,7 @@ export async function createAndWait(
     method: 'POST',
     url: '/api/v1/browser/tasks',
     payload,
+    headers: { 'Idempotency-Key': `browser-${randomUUID()}` },
   });
   if (response.statusCode !== 201) {
     throw new Error(`创建任务失败：${response.statusCode} ${response.body}`);
