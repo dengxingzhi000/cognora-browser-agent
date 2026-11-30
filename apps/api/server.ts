@@ -33,7 +33,7 @@ export interface ApiDeps {
  * HTTP 入口。使用 Fastify.inject 做集成测试（等价于 supertest 的进程内请求）。
  * 生产内网调用开启 AGENT_INTERNAL_SIGNATURE_REQUIRED；关闭时保留独立调用模式。
  */
-export function createApiApp(deps: ApiDeps): FastifyInstance {
+export async function createApiApp(deps: ApiDeps): Promise<FastifyInstance> {
   const bodyLimit = 1024 * 1024;
   const app = Fastify({
     logger: false,
@@ -41,7 +41,7 @@ export function createApiApp(deps: ApiDeps): FastifyInstance {
   });
   const artifactService = new TaskArtifactService(deps.service, deps.artifacts);
 
-  registerInternalAuth(
+  await registerInternalAuth(
     app,
     deps.internalAuth ?? resolveInternalAuthConfig(),
     deps.repository,

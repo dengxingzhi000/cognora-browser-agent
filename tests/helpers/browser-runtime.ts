@@ -95,7 +95,7 @@ export async function createBrowserRuntime(
     logger,
   });
 
-  const app = createApiApp({ service, workflows, logger, artifacts });
+  const app = await createApiApp({ service, workflows, logger, artifacts });
 
   return {
     app,

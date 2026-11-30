@@ -7,7 +7,7 @@
 ### Added
 
 - 新增 HMAC-SHA256-V3 内网验签：可信租户/用户/角色、原始请求体与排序查询签名、
-  时间窗、防重复安全头以及跨实例 nonce 防重放。
+  时间窗、防重复安全头、按来源限流以及跨实例 nonce 防重放。
 - 任务创建支持 `Idempotency-Key`：Memory/File/Postgres 统一校验请求哈希，
   Postgres 在同一事务内预留幂等键并写入任务，存储故障时 fail-closed。
 - 新增租户隔离的任务列表，以及截图、下载和任务摘要的制品列表/下载 API；
@@ -17,7 +17,7 @@
 ### Verified
 
 - TypeScript 类型检查通过。
-- 离线测试 52 通过、6 跳过（Windows symlink 权限与需显式开启的 Postgres/长跑用例）。
+- 离线测试 53 通过、6 跳过（Windows symlink 权限与需显式开启的 Postgres/长跑用例）。
 
 ## 0.3.0 — 2026-11-04
 

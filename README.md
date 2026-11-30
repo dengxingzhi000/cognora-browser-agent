@@ -30,7 +30,7 @@
 ---
 
 名称里的 `spike` 是历史遗留。这个仓库最初是一次性的 Playwright 验证脚本，现在已经拆成
-API、worker、执行层、安全策略、持久化与观测分层，并由 35 条测试覆盖。执行器不接受模型生成的
+API、worker、执行层、安全策略、持久化与观测分层，并由 59 条测试覆盖（离线环境跳过 6 条）。执行器不接受模型生成的
 脚本，只接受 `goto / fill / select / selectCustom / click / upload / download / waitForResponse /
 waitForHidden / screenshot` 这类结构化动作；定位只使用 role、label、text 等语义方式。
 

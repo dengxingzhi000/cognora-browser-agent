@@ -166,8 +166,9 @@ test(
         assert.match(textActual(task, 0), new RegExp(`cookie值：${previous ?? '无'}`));
         assert.match(textActual(task, 2), new RegExp(`cookie值：${current}`));
         assert.equal(task.sessionSummary?.policyViolations.length, 0);
-        assert.ok(task.sessionSummary?.storageStateRef, `第 ${round + 1} 轮缺少 storageStateRef`);
-        refs.add(task.sessionSummary.storageStateRef);
+        const stored = await runtime.store.load(task.taskId);
+        assert.ok(stored?.sessionSummary?.storageStateRef, `第 ${round + 1} 轮缺少 storageStateRef`);
+        refs.add(stored.sessionSummary.storageStateRef);
         stepTotal += task.steps.length;
 
         const settledContexts = await waitForContextsToClose(runtime);

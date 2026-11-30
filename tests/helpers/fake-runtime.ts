@@ -69,7 +69,7 @@ export async function createFakeRuntime(
     logger,
   });
 
-  const app = createApiApp({
+  const app = await createApiApp({
     service,
     workflows,
     logger,
