@@ -29,6 +29,24 @@ export class InvalidInputError extends AppError {
   }
 }
 
+export class IdempotencyKeyInvalidError extends AppError {
+  constructor(message: string, details: Record<string, unknown> = {}) {
+    super(message, 'IDEMPOTENCY_KEY_INVALID', 400, details);
+  }
+}
+
+export class IdempotencyKeyReusedError extends AppError {
+  constructor(tenantId: string) {
+    super('Idempotency-Key 已用于不同请求', 'IDEMPOTENCY_KEY_REUSED', 409, { tenantId });
+  }
+}
+
+export class TaskStorageUnavailableError extends AppError {
+  constructor(driver: string) {
+    super('任务幂等存储暂不可用', 'TASK_STORAGE_UNAVAILABLE', 503, { driver });
+  }
+}
+
 export class DomainNotAllowedError extends AppError {
   constructor(message: string, details: Record<string, unknown> = {}) {
     super(message, 'DOMAIN_NOT_ALLOWED', 403, details);
@@ -44,6 +62,12 @@ export class ActionNotAllowedError extends AppError {
 export class TaskNotFoundError extends AppError {
   constructor(taskId: string) {
     super(`任务 ${taskId} 不存在`, 'TASK_NOT_FOUND', 404, { taskId });
+  }
+}
+
+export class TenantAccessDeniedError extends AppError {
+  constructor(taskId: string) {
+    super(`当前身份无权访问任务 ${taskId}`, 'TENANT_ACCESS_DENIED', 403, { taskId });
   }
 }
 
@@ -67,6 +91,36 @@ export class LeaseLostError extends AppError {
       409,
       { taskId, ...(ownerId ? { ownerId } : {}) }
     );
+  }
+}
+
+export class InvalidTaskIdError extends AppError {
+  constructor() {
+    super('taskId 格式无效', 'INVALID_TASK_ID', 400);
+  }
+}
+
+export class InvalidArtifactIdError extends AppError {
+  constructor() {
+    super('artifactId 格式无效', 'ARTIFACT_ID_INVALID', 400);
+  }
+}
+
+export class ArtifactNotFoundError extends AppError {
+  constructor(taskId: string) {
+    super('产物不存在', 'ARTIFACT_NOT_FOUND', 404, { taskId });
+  }
+}
+
+export class ArtifactTooLargeError extends AppError {
+  constructor(maxBytes: number) {
+    super('产物超过大小上限', 'ARTIFACT_TOO_LARGE', 413, { maxBytes });
+  }
+}
+
+export class UnsupportedArtifactMediaTypeError extends AppError {
+  constructor(mediaType: string) {
+    super('产物媒体类型不受支持', 'ARTIFACT_MEDIA_TYPE_UNSUPPORTED', 415, { mediaType });
   }
 }
 

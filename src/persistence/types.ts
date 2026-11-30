@@ -1,6 +1,6 @@
 import type { BrowserContextOptions } from 'playwright';
 
-import type { TaskRecord } from '../tasks/task-types.js';
+import type { TaskRecord, TaskStatus } from '../tasks/task-types.js';
 
 export type StorageDriver = 'postgres' | 'file' | 'memory';
 
@@ -27,12 +27,40 @@ export interface TaskNotice {
  * 租约能力（claimNext / heartbeat / saveLeased / …）是可选实现：
  * file / memory 驱动保持单实例语义；Postgres 驱动提供 DB 级原子认领与守卫写回。
  */
+export interface NormalizedTaskListOptions {
+  status?: TaskStatus;
+  limit: number;
+  offset: number;
+}
+
+export interface TaskListPage {
+  records: TaskRecord[];
+  total: number;
+}
+
+export interface CreateOnceOptions {
+  tenantId: string;
+  idempotencyKey: string;
+  requestHash: string;
+}
+
+export interface CreateOnceResult {
+  task: TaskRecord;
+  replayed: boolean;
+}
+
 export interface TaskRepository {
   readonly driver: StorageDriver;
   /** true = 支持多实例租约（启动时不无条件判失败、使用认领与守卫写回）。 */
   readonly supportsLeases?: boolean;
   init(): Promise<void>;
   loadAll(): Promise<TaskRecord[]>;
+  /** 租户内分页查询；Postgres 直接查询任务头，不加载步骤。 */
+  listTasks?(tenantId: string, options: NormalizedTaskListOptions): Promise<TaskListPage>;
+  /** 原子消费 nonce；返回 false 表示已存在且尚未过期。 */
+  consumeNonce?(nonce: string, expiresAt: Date): Promise<boolean>;
+  /** 原子创建并预留租户内幂等键；同 hash 返回原任务当前状态。 */
+  createOnce?(task: TaskRecord, options: CreateOnceOptions): Promise<CreateOnceResult>;
   /** 全量写回：创建任务（尚无人持有租约）与单实例驱动使用。 */
   save(task: TaskRecord): Promise<void>;
   /** 单一任务读取，多实例下用于装载别的实例创建的任务。 */
