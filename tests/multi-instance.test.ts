@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -157,7 +158,7 @@ function api(instance: Instance, suffix: string): string {
 async function createTask(instance: Instance, body: Record<string, unknown>): Promise<string> {
   const response = await fetch(api(instance, '/tasks'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', 'Idempotency-Key': `mi-${randomUUID()}` },
     body: JSON.stringify(body),
   });
   const text = await response.text();

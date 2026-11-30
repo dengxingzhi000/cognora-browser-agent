@@ -11,7 +11,9 @@ import { loadServiceConfig } from '../../src/config/config.js';
 import { createSilentLogger } from '../../src/observability/logger.js';
 import { TaskArtifacts } from '../../src/observability/run-records.js';
 import { createPersistence } from '../../src/persistence/factory.js';
+import type { TaskRepository } from '../../src/persistence/types.js';
 import { DomainPolicy } from '../../src/security/domain-policy.js';
+import type { InternalAuthConfig } from '../../src/security/internal-auth.js';
 import { TaskStore } from '../../src/tasks/task-store.js';
 import { TaskService } from '../../src/tasks/task-service.js';
 import { createDefaultWorkflowRegistry } from '../../src/workflows/registry.js';
@@ -24,10 +26,11 @@ export interface FakeRuntime {
   queue: TaskQueue;
   config: ServiceConfig;
   artifactsDir: string;
+  repository: TaskRepository;
 }
 
 export async function createFakeRuntime(
-  options: { concurrency?: number } = {}
+  options: { concurrency?: number; internalAuth?: InternalAuthConfig } = {}
 ): Promise<FakeRuntime> {
   const artifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-agent-test-'));
   const config = loadServiceConfig({
@@ -66,8 +69,16 @@ export async function createFakeRuntime(
     logger,
   });
 
-  const app = createApiApp({ service, workflows, logger });
-  return { app, service, store, queue, config, artifactsDir };
+  const app = createApiApp({
+    service,
+    workflows,
+    logger,
+    artifacts,
+    repository: persistence.tasks,
+    // 既有独立调用测试显式关闭验签，不受开发机环境变量影响。
+    internalAuth: options.internalAuth ?? { secret: '', required: false },
+  });
+  return { app, service, store, queue, config, artifactsDir, repository: persistence.tasks };
 }
 
 export function taskPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {

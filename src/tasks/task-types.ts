@@ -4,6 +4,11 @@ import type {
   ApprovalRequest,
   StepResult,
 } from '../core/types.js';
+import type {
+  ArtifactProjection,
+  projectApproval,
+  projectStep,
+} from './task-artifact-service.js';
 
 export type TaskStatus =
   | 'PENDING'
@@ -12,6 +17,15 @@ export type TaskStatus =
   | 'COMPLETED'
   | 'FAILED'
   | 'CANCELLED';
+
+export const TASK_STATUSES: readonly TaskStatus[] = [
+  'PENDING',
+  'RUNNING',
+  'WAITING_APPROVAL',
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+];
 
 export type ExecutionMode = 'auto' | 'require_approval';
 
@@ -81,8 +95,15 @@ export interface ApprovalQueueResult {
   owner?: string;
 }
 
-export interface TaskView extends Omit<TaskRecord, 'input'> {
+export interface TaskView extends Omit<TaskRecord,
+  'input' | 'steps' | 'approvals' | 'pendingApproval' | 'sessionSummary' |
+  'summaryPath' | 'leaseOwner' | 'leaseExpiresAt' | 'version'> {
   input: Record<string, unknown>;
+  steps: Array<ReturnType<typeof projectStep>>;
+  approvals: Array<Omit<ApprovalRecord, 'request'> & { request: ReturnType<typeof projectApproval> }>;
+  pendingApproval?: ReturnType<typeof projectApproval>;
+  sessionSummary?: Omit<TaskSessionSummary, 'storageStateRef'>;
+  summaryArtifact?: ArtifactProjection;
   totals: {
     steps: number;
     succeeded: number;
@@ -90,6 +111,51 @@ export interface TaskView extends Omit<TaskRecord, 'input'> {
     failed: number;
     validations: number;
     validationFailures: number;
+  };
+}
+
+export interface TaskListOptions {
+  status?: TaskStatus;
+  limit?: number;
+  offset?: number;
+}
+
+/** 列表投影：不返回 input、steps、审批历史等大字段。 */
+export interface TaskSummary {
+  taskId: string;
+  taskType: string;
+  status: TaskStatus;
+  target: TaskTarget;
+  executionMode: ExecutionMode;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  error?: TaskError;
+  pendingApproval?: ReturnType<typeof projectApproval>;
+  summaryArtifact?: ArtifactProjection;
+}
+
+export interface TaskListResult {
+  records: TaskSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export function summarizeTask(task: TaskRecord): TaskSummary {
+  return {
+    taskId: task.taskId,
+    taskType: task.taskType,
+    status: task.status,
+    target: { ...task.target },
+    executionMode: task.executionMode,
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    ...(task.startedAt ? { startedAt: task.startedAt } : {}),
+    ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
+    ...(task.error ? { error: task.error } : {}),
+    ...(task.pendingApproval ? { pendingApproval: task.pendingApproval } : {}),
   };
 }
 

@@ -1,4 +1,4 @@
-import { LeaseLostError } from '../core/errors.js';
+import { IdempotencyKeyReusedError, LeaseLostError, TaskStorageUnavailableError } from '../core/errors.js';
 import type { Logger } from '../observability/logger.js';
 import {
   FileSessionStateRepository,
@@ -11,12 +11,16 @@ import {
   type PostgresConnection,
 } from './postgres-repository.js';
 import type {
+  CreateOnceOptions,
+  CreateOnceResult,
   NoticeKind,
+  NormalizedTaskListOptions,
   Persistence,
   SessionStateKey,
   SessionStateRepository,
   StorageStateInput,
   StorageDriver,
+  TaskListPage,
   TaskNotice,
   TaskRepository,
 } from './types.js';
@@ -29,7 +33,7 @@ export interface PersistenceOptions {
 }
 
 /** Postgres 写失败时补写文件；读时优先 Postgres，缺失再回落文件。租约丢失绝不回落。 */
-class ResilientTaskRepository implements TaskRepository {
+export class ResilientTaskRepository implements TaskRepository {
   constructor(
     private readonly primary: TaskRepository,
     private readonly fallback: TaskRepository,
@@ -67,6 +71,19 @@ class ResilientTaskRepository implements TaskRepository {
     return this.primary.getTask?.(taskId) ?? Promise.resolve(undefined);
   }
 
+  listTasks(
+    tenantId: string,
+    options: NormalizedTaskListOptions
+  ): Promise<TaskListPage> {
+    return this.primary.listTasks?.(tenantId, options) ?? Promise.resolve({ records: [], total: 0 });
+  }
+
+  consumeNonce(nonce: string, expiresAt: Date): Promise<boolean> {
+    // 防重放不能回落到进程内 / 文件状态，否则另一个实例仍可重放同一请求。
+    if (!this.primary.consumeNonce) return Promise.resolve(false);
+    return this.primary.consumeNonce(nonce, expiresAt);
+  }
+
   claimNext(ownerId: string, leaseMs: number): Promise<TaskRecord | undefined> {
     return this.primary.claimNext?.(ownerId, leaseMs) ?? Promise.resolve(undefined);
   }
@@ -97,6 +114,21 @@ class ResilientTaskRepository implements TaskRepository {
 
   consumeWakes(ownerId: string): Promise<TaskNotice[]> {
     return this.primary.consumeWakes?.(ownerId) ?? Promise.resolve([]);
+  }
+
+  async createOnce(task: TaskRecord, options: CreateOnceOptions): Promise<CreateOnceResult> {
+    // 创建幂等是跨实例唯一写入路径；PG 故障时绝不能退回 file 形成双脑。
+    if (!this.primary.createOnce) throw new TaskStorageUnavailableError(this.primary.driver);
+    try {
+      return await this.primary.createOnce(task, options);
+    } catch (error) {
+      if (error instanceof IdempotencyKeyReusedError) throw error;
+      this.logger.error('storage.postgres_create_once_failed', {
+        taskId: task.taskId,
+        message: (error as Error).message,
+      });
+      throw new TaskStorageUnavailableError(this.primary.driver);
+    }
   }
 
   async save(task: TaskRecord): Promise<void> {

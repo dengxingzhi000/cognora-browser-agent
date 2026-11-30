@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -101,6 +102,7 @@ test('API：注入脚本类动作在工作流构建阶段返回 403', async () =
           actions: [{ action: 'script', code: 'await page.click("#submit")' }],
         },
       }),
+      headers: { 'Idempotency-Key': `security-${randomUUID()}` },
     });
 
     assert.equal(response.statusCode, 403, response.body);
@@ -123,6 +125,7 @@ test('API：外部域名 goto 返回 403，不会创建任务', async () => {
           actions: [{ action: 'goto', url: 'https://example.com/' }],
         },
       }),
+      headers: { 'Idempotency-Key': `security-${randomUUID()}` },
     });
 
     assert.equal(response.statusCode, 403, response.body);

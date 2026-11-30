@@ -6,13 +6,22 @@ import { Pool, type PoolClient } from 'pg';
 import type { Logger } from '../observability/logger.js';
 import type { ApprovalRecord, StepResult } from '../core/types.js';
 import { computeTotals } from '../core/types.js';
-import { LeaseLostError } from '../core/errors.js';
+import { IdempotencyKeyReusedError, LeaseLostError, TaskStorageUnavailableError } from '../core/errors.js';
+import {
+  IDEMPOTENCY_TTL_MS,
+  validateIdempotencyKey,
+  validateRequestHash,
+} from '../tasks/task-idempotency.js';
 import type { TaskRecord, TaskStatus } from '../tasks/task-types.js';
 import type {
+  CreateOnceOptions,
+  CreateOnceResult,
   NoticeKind,
+  NormalizedTaskListOptions,
   SessionStateKey,
   SessionStateRepository,
   StorageStateInput,
+  TaskListPage,
   TaskNotice,
   TaskRepository,
 } from './types.js';
@@ -251,6 +260,51 @@ export class PostgresTaskRepository implements TaskRepository {
     await this.connection.init();
   }
 
+  async listTasks(
+    tenantId: string,
+    options: NormalizedTaskListOptions
+  ): Promise<TaskListPage> {
+    const pool = this.connection.requirePool();
+    const params: unknown[] = [tenantId];
+    let where = 'tenant_id = $1';
+    if (options.status) {
+      params.push(options.status);
+      where += ` AND status = $${params.length}`;
+    }
+
+    const count = await pool.query<{ total: number }>(
+      `SELECT count(*)::int AS total FROM browser_task WHERE ${where}`,
+      params
+    );
+    params.push(options.limit, options.offset);
+    const rows = await pool.query<TaskRow>(
+      `SELECT * FROM browser_task
+        WHERE ${where}
+        ORDER BY created_at DESC, task_id DESC
+        LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
+    );
+
+    // 列表不需要步骤 / 审批历史；空 map 让 mapTask 只构造任务头。
+    return {
+      records: rows.rows.map((row) => mapTask(row, new Map(), new Map())),
+      total: count.rows[0]?.total ?? 0,
+    };
+  }
+
+  async consumeNonce(nonce: string, expiresAt: Date): Promise<boolean> {
+    const pool = this.connection.requirePool();
+    await pool.query('DELETE FROM browser_internal_nonce WHERE expires_at <= now()');
+    const inserted = await pool.query<{ nonce: string }>(
+      `INSERT INTO browser_internal_nonce (nonce, expires_at)
+       VALUES ($1, $2)
+       ON CONFLICT (nonce) DO NOTHING
+       RETURNING nonce`,
+      [nonce, expiresAt]
+    );
+    return (inserted.rowCount ?? 0) > 0;
+  }
+
   async loadAll(): Promise<TaskRecord[]> {
     const pool = this.connection.requirePool();
     const taskRows = await pool.query<TaskRow>('SELECT * FROM browser_task ORDER BY created_at');
@@ -461,6 +515,60 @@ export class PostgresTaskRepository implements TaskRepository {
     }));
   }
 
+  async createOnce(task: TaskRecord, options: CreateOnceOptions): Promise<CreateOnceResult> {
+    validateIdempotencyKey(options.idempotencyKey);
+    validateRequestHash(options.requestHash);
+    const pool = this.connection.requirePool();
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query(
+        `DELETE FROM browser_task_idempotency
+          WHERE tenant_id = $1 AND key = $2 AND expires_at <= now()`,
+        [options.tenantId, options.idempotencyKey]
+      );
+      const reserved = await db.query<{ task_id: string }>(
+        `INSERT INTO browser_task_idempotency (
+          tenant_id, key, task_id, request_hash, created_at, expires_at
+         ) VALUES ($1, $2, $3, $4, now(), $5)
+         ON CONFLICT (tenant_id, key) DO NOTHING
+         RETURNING task_id`,
+        [
+          options.tenantId,
+          options.idempotencyKey,
+          task.taskId,
+          options.requestHash,
+          new Date(Date.now() + IDEMPOTENCY_TTL_MS),
+        ]
+      );
+
+      if ((reserved.rowCount ?? 0) === 0) {
+        const existing = await db.query<{ task_id: string; request_hash: string }>(
+          `SELECT task_id, request_hash FROM browser_task_idempotency
+            WHERE tenant_id = $1 AND key = $2`,
+          [options.tenantId, options.idempotencyKey]
+        );
+        const row = existing.rows[0];
+        await db.query('ROLLBACK');
+        if (!row || row.request_hash !== options.requestHash) {
+          throw new IdempotencyKeyReusedError(options.tenantId);
+        }
+        const current = await this.getTask(row.task_id);
+        if (!current) throw new TaskStorageUnavailableError('postgres');
+        return { task: current, replayed: true };
+      }
+
+      await this.writeTaskOnClient(db, task);
+      await db.query('COMMIT');
+      return { task, replayed: false };
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
   async save(task: TaskRecord): Promise<void> {
     await this.writeTask(task);
   }
@@ -476,7 +584,24 @@ export class PostgresTaskRepository implements TaskRepository {
   ): Promise<void> {
     const pool = this.connection.requirePool();
     const db: PoolClient = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      await this.writeTaskOnClient(db, task, guard);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
 
+  /** 调用方负责事务边界；createOnce 用它把幂等预留与任务插入放在同一事务。 */
+  private async writeTaskOnClient(
+    db: PoolClient,
+    task: TaskRecord,
+    guard?: { ownerId: string; leaseMs: number }
+  ): Promise<void> {
     const leaseSet = guard
       ? `lease_owner = $19,
          lease_expires_at = CASE WHEN $5 IN ${LEASE_TERMINAL}
@@ -517,10 +642,8 @@ export class PostgresTaskRepository implements TaskRepository {
     // $20（leaseMs）只有守卫分支引用；无守卫时传 20 个参数会被 pg 拒绝。
     if (guard) values.push(guard.leaseMs);
 
-    try {
-      await db.query('BEGIN');
-      const result = await db.query(
-        `INSERT INTO browser_task (
+    const result = await db.query(
+      `INSERT INTO browser_task (
           task_id, tenant_id, user_id, task_type, status, target_system, target_url,
           input, execution_mode, created_at, updated_at, started_at, finished_at,
           result, error, session_summary, pending_approval, cancel_requested,
@@ -624,14 +747,6 @@ export class PostgresTaskRepository implements TaskRepository {
           ]
         );
       }
-
-      await db.query('COMMIT');
-    } catch (error) {
-      await db.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      db.release();
-    }
   }
 
   async close(): Promise<void> {

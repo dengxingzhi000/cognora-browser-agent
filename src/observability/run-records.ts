@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { computeTotals } from '../core/types.js';
+import { projectApproval, projectStep } from '../tasks/task-artifact-service.js';
 import type { TaskRecord } from '../tasks/task-types.js';
 
 /**
@@ -52,11 +53,21 @@ export class TaskArtifacts {
         task.startedAt && task.finishedAt
           ? new Date(task.finishedAt).getTime() - new Date(task.startedAt).getTime()
           : undefined,
-      steps: task.steps,
+      steps: task.steps.map((step) => projectStep(task.taskId, this, step)),
       totals: computeTotals(task.steps),
-      approvals: task.approvals,
-      pendingApproval: task.pendingApproval,
-      sessionSummary: task.sessionSummary,
+      approvals: task.approvals.map(({ request, ...decision }) => ({
+        ...decision,
+        request: projectApproval(task.taskId, this, request),
+      })),
+      pendingApproval: task.pendingApproval
+        ? projectApproval(task.taskId, this, task.pendingApproval)
+        : undefined,
+      sessionSummary: task.sessionSummary
+        ? {
+            cookieNames: [...task.sessionSummary.cookieNames],
+            policyViolations: [...task.sessionSummary.policyViolations],
+          }
+        : undefined,
       policyViolations: task.policyViolations,
       error: task.error,
       note: '运行快照；进程重启后不会加载或恢复任务状态。',

@@ -42,6 +42,29 @@ CREATE INDEX IF NOT EXISTS idx_browser_task_tenant_status
 CREATE INDEX IF NOT EXISTS idx_browser_task_type
   ON browser_task (task_type, created_at DESC);
 
+-- 幂等创建独立于任务表：唯一 tenant/key + 单事务预留，旧任务无需回填。
+CREATE TABLE IF NOT EXISTS browser_task_idempotency (
+  tenant_id    text NOT NULL,
+  key          text NOT NULL,
+  task_id      text NOT NULL REFERENCES browser_task (task_id) ON DELETE CASCADE,
+  request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_task_idempotency_expires_at
+  ON browser_task_idempotency (expires_at);
+
+-- 内网 HMAC 请求的 nonce：主键 + ON CONFLICT DO NOTHING 提供跨实例原子防重放。
+CREATE TABLE IF NOT EXISTS browser_internal_nonce (
+  nonce      text PRIMARY KEY,
+  expires_at timestamptz NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_browser_internal_nonce_expires_at
+  ON browser_internal_nonce (expires_at);
+
 -- 认领用部分索引：只覆盖「可被认领」的行（PENDING 或租约已过期），减少扫描面。
 CREATE INDEX IF NOT EXISTS idx_browser_task_claimable
   ON browser_task (created_at)

@@ -80,9 +80,13 @@ test('文件上传 / 下载：setInputFiles、落盘、扩展名与大小校验'
     );
     assert.ok(downloadValidation?.ok, JSON.stringify(download.steps[1].validations));
     assert.match(downloadValidation.actual ?? '', /report\.csv/);
-    assert.ok(downloadValidation.detail);
-    assert.equal(fs.existsSync(downloadValidation.detail), true);
-    assert.ok(fs.statSync(downloadValidation.detail!).size > 0);
+    assert.equal(downloadValidation.detail, undefined);
+    assert.match(downloadValidation.artifact?.artifactId ?? '', /^[0-9a-f]{64}$/);
+    const internal = await runtime.service.loadTask(download.taskId);
+    const downloadPath = internal.steps[1].validations.find((item) => item.kind === 'download')?.detail;
+    assert.ok(downloadPath);
+    assert.equal(fs.existsSync(downloadPath), true);
+    assert.ok(fs.statSync(downloadPath).size > 0);
   } finally {
     await runtime.shutdown();
   }

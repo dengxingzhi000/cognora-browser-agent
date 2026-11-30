@@ -6,19 +6,29 @@ import {
   InvalidTaskTransitionError,
   LeaseLostError,
   TaskNotFoundError,
+  TenantAccessDeniedError,
 } from '../core/errors.js';
 import type { ServiceConfig } from '../config/config.js';
 import type { StepResult } from '../core/types.js';
 import { computeTotals } from '../core/types.js';
 import type { Logger } from '../observability/logger.js';
 import type { TaskArtifacts } from '../observability/run-records.js';
+import {
+  artifactDownloadUrl,
+  artifactIdFor,
+  projectApproval,
+  projectStep,
+} from './task-artifact-service.js';
 import { validatePlan } from '../security/action-policy.js';
 import type { DomainPolicy } from '../security/domain-policy.js';
+import type { AuthContext } from '../security/internal-auth.js';
 import type { TaskQueue } from '../../apps/worker/task-queue.js';
 import type { WorkflowRegistry } from '../workflows/index.js';
-import type { TaskNotice } from '../persistence/types.js';
+import type { NormalizedTaskListOptions, TaskNotice } from '../persistence/types.js';
 import { assertTransition, allowedNextStatuses } from './task-state.js';
 import { TaskStore } from './task-store.js';
+import { computeTaskRequestHash, validateIdempotencyKey } from './task-idempotency.js';
+import { TASK_STATUSES, summarizeTask } from './task-types.js';
 import type {
   ApprovalQueueResult,
   CreateTaskRequest,
@@ -26,6 +36,8 @@ import type {
   ExecutionMode,
   ExecutionOutcome,
   TaskExecution,
+  TaskListOptions,
+  TaskListResult,
   TaskRecord,
   TaskStatus,
   TaskView,
@@ -44,12 +56,17 @@ export interface TaskServiceDeps {
   ownerId?: string;
 }
 
+export interface TaskCreationResult {
+  task: TaskRecord;
+  replayed: boolean;
+}
+
 export interface TaskStepsView {
   taskId: string;
   status: TaskStatus;
-  steps: StepResult[];
-  approvals: TaskRecord['approvals'];
-  pendingApproval?: TaskRecord['pendingApproval'];
+  steps: TaskView['steps'];
+  approvals: TaskView['approvals'];
+  pendingApproval?: TaskView['pendingApproval'];
   policyViolations: string[];
 }
 
@@ -85,8 +102,13 @@ export class TaskService {
     return this.ownerId;
   }
 
-  async create(body: unknown): Promise<TaskRecord> {
-    const request = validateCreateTaskRequest(body);
+  async create(
+    body: unknown,
+    authContext?: AuthContext,
+    idempotencyKey: string | undefined = authContext?.idempotencyKey
+  ): Promise<TaskCreationResult> {
+    const request = validateCreateTaskRequest(body, authContext);
+    const key = validateIdempotencyKey(idempotencyKey);
     this.deps.domainPolicy.assertAllowed(request.target.url, '任务目标');
 
     const plan = this.deps.workflows.build(request.taskType, {
@@ -117,28 +139,36 @@ export class TaskService {
       cancelRequested: false,
     };
 
-    this.deps.store.create(task);
-    task.summaryPath = this.deps.artifacts.writeTaskSummary(task);
-    this.deps.logger.child({ taskId: task.taskId }).info('task.created', {
-      taskType: task.taskType,
+    const created = await this.deps.store.createOnce(task, {
       tenantId: task.tenantId,
-      userId: task.userId,
-      executionMode: task.executionMode,
+      idempotencyKey: key,
+      requestHash: computeTaskRequestHash(request),
+    });
+    if (created.replayed) return created;
+
+    const accepted = created.task;
+    this.deps.artifacts.ensureTaskDirs(accepted.taskId);
+    accepted.summaryPath = this.deps.artifacts.writeTaskSummary(accepted);
+    this.deps.logger.child({ taskId: accepted.taskId }).info('task.created', {
+      taskType: accepted.taskType,
+      tenantId: accepted.tenantId,
+      userId: accepted.userId,
+      executionMode: accepted.executionMode,
       steps: steps.length,
     });
 
-    // 租约模式：先把 PENDING 行落库再开始认领，避免「创建写回」晚于认领覆盖 RUNNING 状态。
+    // 租约模式：createOnce 已提交 PENDING 行，再开始认领，避免创建写回覆盖 RUNNING。
     if (this.deps.store.supportsLeases) {
       await this.deps.store.flush();
       this.startDispatcher();
     } else {
       this.deps.queue.enqueue({
-        label: task.taskId,
-        run: () => this.executeTask(task.taskId, 'start'),
+        label: accepted.taskId,
+        run: () => this.executeTask(accepted.taskId, 'start'),
       });
     }
 
-    return task;
+    return created;
   }
 
   get(taskId: string): TaskRecord {
@@ -156,14 +186,34 @@ export class TaskService {
     return task;
   }
 
-  view(taskId: string): TaskView {
-    const task = this.get(taskId);
-    return { ...task, totals: computeTotals(task.steps) };
+  async assertTenant(taskId: string, tenantId: string): Promise<TaskRecord> {
+    const task = await this.loadTask(taskId);
+    if (task.tenantId !== tenantId) throw new TenantAccessDeniedError(taskId);
+    return task;
   }
 
-  async viewAsync(taskId: string): Promise<TaskView> {
-    const task = await this.loadTask(taskId);
-    return { ...task, totals: computeTotals(task.steps) };
+  async list(tenantId: string, options: TaskListOptions = {}): Promise<TaskListResult> {
+    if (typeof tenantId !== 'string' || !tenantId.trim()) {
+      throw new InvalidInputError('tenantId 必须是非空字符串');
+    }
+    const normalized = normalizeListOptions(options);
+    await this.deps.store.flush();
+    const page = await this.deps.store.listPage(tenantId, normalized);
+    return {
+      records: page.records.map((task) => this.projectSummary(task)),
+      total: page.total,
+      limit: normalized.limit,
+      offset: normalized.offset,
+    };
+  }
+
+  view(taskId: string): TaskView {
+    return this.projectView(this.get(taskId));
+  }
+
+  async viewAsync(taskId: string, tenantId?: string): Promise<TaskView> {
+    const task = tenantId === undefined ? await this.loadTask(taskId) : await this.assertTenant(taskId, tenantId);
+    return this.projectView(task);
   }
 
   steps(taskId: string): TaskStepsView {
@@ -171,17 +221,20 @@ export class TaskService {
     return this.stepsOf(task);
   }
 
-  async stepsAsync(taskId: string): Promise<TaskStepsView> {
-    return this.stepsOf(await this.loadTask(taskId));
+  async stepsAsync(taskId: string, tenantId?: string): Promise<TaskStepsView> {
+    const task = tenantId === undefined ? await this.loadTask(taskId) : await this.assertTenant(taskId, tenantId);
+    return this.stepsOf(task);
   }
 
   /**
    * 审批：持有实例本地迁移 RUNNING 并续跑；
    * 非持有实例把请求写入通知表并返回 202 语义（approval: queued + owner），由持有者轮询消费。
    */
-  async approve(taskId: string, body: unknown): Promise<ApprovalResult> {
-    const task = await this.loadTask(taskId);
-    const actor = optionalActor(body);
+  async approve(taskId: string, body: unknown, authContext?: AuthContext): Promise<ApprovalResult> {
+    const task = authContext
+      ? await this.assertTenant(taskId, authContext.tenantId)
+      : await this.loadTask(taskId);
+    const actor = authContext?.userId ?? optionalActor(body);
 
     assertWorkflowStatus(taskId, task.status, 'WAITING_APPROVAL');
 
@@ -210,9 +263,11 @@ export class TaskService {
     return this.deps.store.getOrThrow(taskId);
   }
 
-  async reject(taskId: string, body: unknown): Promise<ApprovalResult> {
-    const task = await this.loadTask(taskId);
-    const actor = optionalActor(body);
+  async reject(taskId: string, body: unknown, authContext?: AuthContext): Promise<ApprovalResult> {
+    const task = authContext
+      ? await this.assertTenant(taskId, authContext.tenantId)
+      : await this.loadTask(taskId);
+    const actor = authContext?.userId ?? optionalActor(body);
     assertWorkflowStatus(taskId, task.status, 'WAITING_APPROVAL');
 
     if (this.deps.store.supportsLeases && !this.deps.store.owns(taskId)) {
@@ -236,8 +291,10 @@ export class TaskService {
     return this.deps.store.getOrThrow(taskId);
   }
 
-  async cancel(taskId: string): Promise<ApprovalResult> {
-    const task = await this.loadTask(taskId);
+  async cancel(taskId: string, authContext?: AuthContext): Promise<ApprovalResult> {
+    const task = authContext
+      ? await this.assertTenant(taskId, authContext.tenantId)
+      : await this.loadTask(taskId);
 
     if (this.deps.store.supportsLeases && !this.deps.store.owns(taskId)) {
       if (!task.leaseOwner) {
@@ -652,7 +709,7 @@ export class TaskService {
       durationMs: step.durationMs,
       validations: step.validations.length,
       validationFailures: step.validations.filter((item) => !item.ok).length,
-      screenshot: step.screenshot,
+      screenshot: Boolean(step.screenshot),
     });
   }
 
@@ -665,10 +722,65 @@ export class TaskService {
     return {
       taskId: task.taskId,
       status: task.status,
-      steps: task.steps,
-      approvals: task.approvals,
-      ...(task.pendingApproval ? { pendingApproval: task.pendingApproval } : {}),
+      steps: task.steps.map((step) => projectStep(task.taskId, this.deps.artifacts, step)),
+      approvals: task.approvals.map(({ request, ...decision }) => ({
+        ...decision,
+        request: projectApproval(task.taskId, this.deps.artifacts, request),
+      })),
+      ...(task.pendingApproval
+        ? { pendingApproval: projectApproval(task.taskId, this.deps.artifacts, task.pendingApproval) }
+        : {}),
       policyViolations: task.policyViolations,
+    };
+  }
+
+  private projectView(task: TaskRecord): TaskView {
+    const {
+      summaryPath,
+      leaseOwner: _leaseOwner,
+      leaseExpiresAt: _leaseExpiresAt,
+      version: _version,
+      sessionSummary,
+      ...publicTask
+    } = task;
+    const summaryArtifact = summaryPath
+      ? { artifactId: artifactIdFor('task-summary'), downloadUrl: artifactDownloadUrl(task.taskId, artifactIdFor('task-summary')) }
+      : undefined;
+    return {
+      ...publicTask,
+      steps: task.steps.map((step) => projectStep(task.taskId, this.deps.artifacts, step)),
+      approvals: task.approvals.map(({ request, ...decision }) => ({
+        ...decision,
+        request: projectApproval(task.taskId, this.deps.artifacts, request),
+      })),
+      ...(task.pendingApproval
+        ? { pendingApproval: projectApproval(task.taskId, this.deps.artifacts, task.pendingApproval) }
+        : {}),
+      ...(sessionSummary
+        ? {
+            sessionSummary: {
+              cookieNames: [...sessionSummary.cookieNames],
+              policyViolations: [...sessionSummary.policyViolations],
+            },
+          }
+        : {}),
+      ...(summaryArtifact ? { summaryArtifact } : {}),
+      totals: computeTotals(task.steps),
+    };
+  }
+
+  private projectSummary(task: TaskRecord) {
+    const summary = summarizeTask(task);
+    const { pendingApproval, ...rest } = summary;
+    const summaryArtifact = task.summaryPath
+      ? { artifactId: artifactIdFor('task-summary'), downloadUrl: artifactDownloadUrl(task.taskId, artifactIdFor('task-summary')) }
+      : undefined;
+    return {
+      ...rest,
+      ...(pendingApproval
+        ? { pendingApproval: projectApproval(task.taskId, this.deps.artifacts, pendingApproval) }
+        : {}),
+      ...(summaryArtifact ? { summaryArtifact } : {}),
     };
   }
 
@@ -732,6 +844,25 @@ export class TaskService {
   }
 }
 
+function normalizeListOptions(options: TaskListOptions): NormalizedTaskListOptions {
+  const limit = options.limit ?? 20;
+  const offset = options.offset ?? 0;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new InvalidInputError('limit 必须是 1..100 的整数', { limit });
+  }
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new InvalidInputError('offset 必须是不小于 0 的整数', { offset });
+  }
+  if (options.status !== undefined && !TASK_STATUSES.includes(options.status)) {
+    throw new InvalidInputError('status 不是合法任务状态', { status: options.status });
+  }
+  return {
+    limit,
+    offset,
+    ...(options.status ? { status: options.status } : {}),
+  };
+}
+
 function assertWorkflowStatus(
   taskId: string,
   actual: TaskStatus,
@@ -777,15 +908,17 @@ function markDecision(
   );
 }
 
-export function validateCreateTaskRequest(body: unknown): CreateTaskRequest {
+export function validateCreateTaskRequest(body: unknown, authContext?: AuthContext): CreateTaskRequest {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new InvalidInputError('请求体必须是 JSON 对象', { body });
   }
 
   const raw = body as Record<string, unknown>;
   const taskType = requireField(raw.taskType, 'taskType', 80);
-  const tenantId = requireField(raw.tenantId, 'tenantId', 128);
-  const userId = raw.userId === undefined ? undefined : requireField(raw.userId, 'userId', 128);
+  // 已验签身份优先于客户端字段；body 中缺失、伪造的 tenant/user 都不会进入任务或工作流上下文。
+  const tenantId = authContext?.tenantId ?? requireField(raw.tenantId, 'tenantId', 128);
+  const userId = authContext?.userId ??
+    (raw.userId === undefined ? undefined : requireField(raw.userId, 'userId', 128));
 
   if (!raw.target || typeof raw.target !== 'object' || Array.isArray(raw.target)) {
     throw new InvalidInputError('target 必须是对象', { target: raw.target });
