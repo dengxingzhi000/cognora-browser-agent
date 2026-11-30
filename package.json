@@ -24,6 +24,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@fastify/rate-limit": "^11.3.0",
     "fastify": "^5.12.8",
     "pg": "^8.23.1"
   }

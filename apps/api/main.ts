@@ -74,7 +74,7 @@ export async function startBrowserService(): Promise<BrowserService> {
     ownerId,
   });
 
-  const app = createApiApp({ service, workflows, logger, artifacts, repository: persistence.tasks });
+  const app = await createApiApp({ service, workflows, logger, artifacts, repository: persistence.tasks });
 
   logger.info('service.starting', {
     port: config.port,

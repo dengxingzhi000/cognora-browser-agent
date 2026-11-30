@@ -287,13 +287,20 @@ test('内网验签配置、密钥别名与原始 query 排序契约', () => {
 
 test('验签入口按来源限流，超限返回 429', async () => {
   const app = Fastify();
-  registerInternalAuth(app, { secret: SECRET, required: true }, undefined, {
-    rateLimitPerMinute: 1,
+  await registerInternalAuth(app, { secret: SECRET, required: true }, undefined, {
+    rateLimit: { max: 1, timeWindow: '1 minute' },
   });
+  app.get('/api/v1/browser/tasks', async () => ({ ok: true }));
   try {
-    const first = await app.inject({ method: 'GET', url: '/api/v1/browser/tasks' });
-    assert.equal(first.statusCode, 401);
-    const limited = await app.inject({ method: 'GET', url: '/api/v1/browser/tasks' });
+    const first = await signedInject({ app }, {
+      method: 'GET',
+      url: '/api/v1/browser/tasks',
+    });
+    assert.equal(first.statusCode, 200);
+    const limited = await signedInject({ app }, {
+      method: 'GET',
+      url: '/api/v1/browser/tasks',
+    });
     assert.equal(limited.statusCode, 429);
   } finally {
     await app.close();
@@ -553,7 +560,7 @@ test('AuthContext 携带可选安全头但任务持久化与 API 不输出 token
 
 test('nonce 重放返回 409；file/memory TTL 与无 repository 进程内防重放', async () => {
   const runtime = await secureRuntime();
-  const fallbackApp = createApiApp({
+  const fallbackApp = await createApiApp({
     service: runtime.service,
     workflows: createDefaultWorkflowRegistry(),
     logger: createSilentLogger(),
